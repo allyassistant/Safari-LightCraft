@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<title>LightCraft</title>
+
+<!-- iOS / iPadOS: fill the screen, respect the notch and the home indicator -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="LightCraft">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#1c1c1c">
+<meta name="description" content="LightCraft：開放源碼相片圖庫同 RAW 顯影工具，完全喺你部機嘅瀏覽器入面運行。">
+
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #1c1c1c;
+    overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+  /* The app fills the screen minus the safe areas, so the notch and the home
+     indicator never sit on top of its toolbars. */
+  canvas#lightcraft_canvas {
+    position: absolute;
+    top: env(safe-area-inset-top, 0px); right: env(safe-area-inset-right, 0px);
+    bottom: env(safe-area-inset-bottom, 0px); left: env(safe-area-inset-left, 0px);
+    width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    display: block; touch-action: none; outline: none;
+  }
+
+  /* LightCraft also uses this element for its own load / error messages. */
+  #lightcraft_loading {
+    position: absolute; inset: 0; z-index: 10;
+    display: flex; align-items: center; justify-content: center;
+    box-sizing: border-box;
+    padding: calc(env(safe-area-inset-top, 0px) + 16px) 16px
+             calc(env(safe-area-inset-bottom, 0px) + 16px);
+    color: #b8b8b8;
+    font: 14px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    pointer-events: none;
+  }
+  #lc_boot {
+    pointer-events: auto;
+    width: min(380px, 100%); text-align: center;
+    background: #262628; border-radius: 18px; padding: 26px 22px 22px;
+    box-shadow: 0 14px 44px rgba(0, 0, 0, .45);
+  }
+  #lc_boot img { width: 64px; height: 64px; border-radius: 14px; }
+  #lc_boot h1 { font-size: 20px; font-weight: 600; margin: 14px 0 2px; color: #f0f0f2; letter-spacing: .2px; }
+  #lc_boot .sub { color: #9a9aa2; font-size: 12px; margin-bottom: 18px; }
+  #lc_boot .bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.12); overflow: hidden; }
+  #lc_boot .bar i { display: block; height: 100%; width: 4%; border-radius: 2px; background: #e8a33c; transition: width .2s ease; }
+  #lc_boot .msg { margin-top: 14px; color: #b8b8c0; font-size: 12px; line-height: 1.5; min-height: 1.5em; }
+  #lc_boot .msg b { color: #f0f0f2; font-weight: 600; }
+  #lc_boot .btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 16px; }
+  #lc_boot button { font: inherit; padding: 10px 16px; border-radius: 10px; border: 0; background: #e8a33c; color: #14141a; cursor: pointer; }
+  #lc_boot button.ghost { background: transparent; color: #e6e6ea; border: 1px solid rgba(255,255,255,.2); }
+  #lc_boot code { display: block; margin-top: 12px; font-size: 11px; color: #8f8f98; word-break: break-word; white-space: pre-wrap; max-height: 6em; overflow: auto; }
+
+  #lightcraft_status { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; overflow: hidden; }
+</style>
+</head>
+<body>
+  <canvas id="lightcraft_canvas"></canvas>
+
+  <div id="lightcraft_loading" role="status" aria-live="polite">
+    <div id="lc_boot">
+      <img src="./icons/icon-192.png" alt="" width="64" height="64">
+      <h1>LightCraft</h1>
+      <div class="sub">開放源碼相片編輯 · 完全喺你部機上運行</div>
+      <div class="bar"><i id="lc_bar"></i></div>
+      <div class="msg" id="lc_msg">準備中…</div>
+    </div>
+  </div>
+
+  <div id="lightcraft_status" aria-live="polite"></div>
+
+  <script type="module">
+import init, { start, command } from './lightcraft_web.js';
+
+const WASM = './lightcraft_web_bg.wasm';
+const FONT = './lightcraft_zh_hans.otf';
+
+const $ = (id) => document.getElementById(id);
+const setMsg = (html) => { const el = $('lc_msg'); if (el) el.innerHTML = html; };
+const setBar = (f) => { const el = $('lc_bar'); if (el) el.style.width = Math.max(4, Math.min(100, f * 100)) + '%'; };
+const mb = (n) => (n / 1048576).toFixed(1);
+
+// Register early so the offline cache fills while the app downloads.
+const swReady = startServiceWorker();
+
+// LightCraft needs WebGL2 for its UI; say so plainly instead of failing inside egui.
+if (!hasWebGL2()) {
+  showError('呢個瀏覽器冇 WebGL2', '需要 iOS / iPadOS 16.4 或 macOS Safari 16.4 以上，並且喺「設定 → Safari → 進階」開咗 WebGL。');
+}
+
+function hasWebGL2() {
+  try {
+    const c = document.createElement('canvas');
+    return !!(c.getContext('webgl2') || c.getContext('webgl2', { failIfMajorPerformanceCaveat: false }));
+  } catch { return false; }
+}
+
+function showError(title, detail) {
+  const boot = $('lc_boot');
+  if (!boot) return;
+  boot.innerHTML =
+    '<h1>' + title + '</h1>' +
+    '<div class="sub">LightCraft 未能啟動</div>' +
+    '<div class="btns"><button id="lc_btn_retry">重試</button>' +
+    '<button id="lc_btn_clear" class="ghost">清除本機資料</button></div>' +
+    '<code></code>';
+  const code = boot.querySelector('code');
+  if (code) code.textContent = String(detail || '').slice(0, 500);
+  $('lc_btn_retry').addEventListener('click', () => location.reload());
+  // ?reset makes the app delete the library it keeps in this browser.
+  $('lc_btn_clear').addEventListener('click', () => {
+    const u = new URL(location.href);
+    u.searchParams.set('reset', '1');
+    location.replace(u.toString());
+  });
+}
+
+/** Download with a real progress bar; returns the bytes. */
+async function download(url, from, to, label) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('HTTP ' + response.status + ' loading ' + url);
+
+  const total = Number(response.headers.get('Content-Length')) || 0;
+  if (!response.body || !total) {
+    setBar(to);
+    return await response.blob();
+  }
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    setBar(from + (to - from) * (got / total));
+    setMsg(label + ' <b>' + mb(got) + ' / ' + mb(total) + ' MB</b>');
+  }
+  return new Blob(chunks);
+}
+
+async function boot() {
+  setMsg('下載中 <b>40 MB</b>（之後會 cache 喺本機）');
+
+  // The wasm and the Chinese font are independent; fetch the font alongside.
+  const fontPromise = download(FONT, 0.62, 0.86, '下載中文字型')
+    .catch(() => null); // font-free still runs, with a missing-glyph warning
+
+  const wasmBlob = await download(WASM, 0.02, 0.6, '下載中');
+
+  setBar(0.88);
+  setMsg('編譯中…（40 MB，可能需要幾秒）');
+  // Streaming compilation from the bytes we already have, so there is exactly
+  // one download and the progress bar is real.
+  const module = await WebAssembly.compileStreaming(
+    new Response(wasmBlob.stream(), { headers: { 'Content-Type': 'application/wasm' } }),
+  );
+
+  const fontBlob = await fontPromise;
+  const font = fontBlob ? new Uint8Array(await fontBlob.arrayBuffer()) : new Uint8Array();
+
+  setBar(0.96);
+  setMsg('啟動中…');
+  globalThis.lightcraftModule = module;
+  await init({ module_or_path: module });
+  globalThis.lightcraft = { command };
+
+  start(font);
+
+  setBar(1);
+  setMsg('完成');
+  const bootCard = $('lc_boot');
+  if (bootCard) bootCard.remove();
+
+  // Ask the browser to keep the photo library instead of evicting it.
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persist().catch(() => {});
+  }
+
+  handOverFiles(wasmBlob, fontBlob);
+}
+
+boot().catch((e) => {
+  console.error(e);
+  showError('開唔到 LightCraft', e && e.message ? e.message : e);
+});
+
+function startServiceWorker() {
+  if (!('serviceWorker' in navigator)) return null;
+  const secure = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  if (!secure) return null;
+  const dbg = (window.__lcSw = { stage: 'registering', at: Date.now() });
+  return navigator.serviceWorker
+    // GitHub Pages serves sw.js with max-age=600; revalidate it so a deploy is
+    // picked up immediately instead of ten minutes later.
+    .register('./sw.js', { scope: './', updateViaCache: 'none' })
+    .then(async () => {
+      dbg.stage = 'registered';
+      const reg = await navigator.serviceWorker.ready;
+      dbg.stage = 'ready';
+      dbg.worker = reg.active ? reg.active.state : null;
+      return reg.active || null;
+    })
+    .catch((e) => {
+      dbg.stage = 'error';
+      dbg.error = String(e && e.message ? e.message : e);
+      return null;
+    });
+}
+
+/** Give the worker the bytes we already downloaded instead of making it fetch
+ *  the same 40 MB (and 16 MB font) again, then let it repair anything else the
+ *  cache misses. */
+function handOverFiles(wasmBlob, fontBlob) {
+  if (!swReady) return;
+  swReady.then((worker) => {
+    if (!worker) return;
+    const send = (path, blob, stage) => {
+      if (!blob) return;
+      worker.postMessage({ type: 'STORE_FILE', url: new URL(path, location.href).href, blob });
+      window.__lcSw.stage = stage;
+    };
+    send(WASM, wasmBlob, 'wasm-sent');
+    send(FONT, fontBlob, 'font-sent');
+    worker.postMessage('RECACHE');
+    window.__lcSw.stage = 'recache-sent';
+  });
+}
+  </script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+# Netlify / Cloudflare Pages header rules (see HOSTING.md). Other hosts: set the same headers.
+# GitHub Pages ignores this file; it already serves .wasm as application/wasm and gzips it.
+/*
+  X-Content-Type-Options: nosniff
+  Cache-Control: no-cache
+
+/*.wasm
+  Content-Type: application/wasm
+
+# The file names carry no content hash, so they must revalidate: an upgrade
+# would otherwise leave a browser with the old module or old glue.
+/index.html
+  Cache-Control: no-cache
+
+/lightcraft_web.js
+  Cache-Control: no-cache
+
+/lightcraft_web_bg.wasm
+  Cache-Control: no-cache
+
+/worker.js
+  Cache-Control: no-cache
+
+/manifest.json
+  Content-Type: application/manifest+json
+  Cache-Control: no-cache
+
+/sw.js
+  Cache-Control: no-cache
+
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
